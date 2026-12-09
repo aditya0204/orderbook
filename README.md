@@ -1,61 +1,38 @@
-# Order Book
+# orderbook
 
-A limit order book and matching engine in C++17, with an interactive command-line menu.
+A limit order book and matching engine I wrote in C++17 to learn how exchanges match orders. It runs as a small command line program where you can place, cancel and modify orders and see the book and trades.
 
-## Features
+## What it does
 
-- **Limit and market orders**, buy and sell
-- **Price-time priority matching**: the best price is filled first, and at the same price the oldest order is filled first
-- **Partial fills**: any unfilled part of a limit order stays in the book
-- **Trade reporting**: every fill records the maker (resting) order, the taker (incoming) order, the price and the quantity. Trades happen at the maker's price.
-- **O(1) cancel**: each order stores its position in its price level, so a cancel does not search the level
-- **Modify** a resting order's price or quantity:
-  - lower quantity, same price → keeps its place in the queue
-  - higher quantity, same price → moves to the back of the queue
-  - new price → removed and sent back through matching
-- **Result codes instead of printing**: `cancel_order` and `modify_order` return a result enum (`Ok`, `OrderNotFound`, …), and only the menu prints messages
-- **Coloured book display**: asks in red, bids in green
+- Limit and market orders on both sides
+- Price-time priority: best price first, and at the same price, whoever came first
+- Partial fills, the rest of a limit order stays in the book
+- Records every trade with maker id, taker id, price and quantity (trade price is the resting order's price)
+- Cancel and modify by order id
 
-## How it works
+For modify, if you lower the quantity the order keeps its place in the queue. If you raise it, it goes to the back. If you change the price it gets taken out and placed again like a new order.
 
-| Structure | Type | Purpose |
-|-----------|------|---------|
-| `bids` | `std::map<int, std::list<int>, std::greater<int>>` | Buy price levels, highest first |
-| `asks` | `std::map<int, std::list<int>, std::less<int>>` | Sell price levels, lowest first |
-| `resting_orders` | `std::unordered_map<int, Order>` | Order id → order details, including `pos`, an iterator to the order's node in its level |
-| `trades` | `std::vector<Trade>` | Every fill, in order |
+## How it's built
 
-Each price level is a FIFO list of order ids, which gives time priority. An incoming order is matched against the opposite side until it is filled or the price no longer crosses. Any remaining limit quantity then rests in the book.
+Bids and asks are `std::map`s from price to a `std::list` of order ids, so each price level is a FIFO queue. All resting orders are kept in an `unordered_map` by id.
 
-### Complexity
-
-L = number of price levels on a side, k = number of orders at one price.
-
-| Operation | Before | Now |
-|-----------|--------|-----|
-| Cancel | O(log L + k): search the level for the id | **O(1)** using the stored iterator (O(log L) only when the level becomes empty and is removed) |
-| Modify, same price | O(k) | **O(1)** |
-| Place / match | O(log L) per level touched | O(log L) per level touched |
+The first version used a `std::deque` for each level, which meant cancelling an order had to search through the whole level to find it. Now every order keeps an iterator to its spot in the list, so cancel just erases it directly, O(1) instead of O(k).
 
 ## Performance
 
-Measured on an Apple M2 Pro, `clang++ -O2`, 200,000 operations per scenario, median of three runs. Throughput is millions of operations per second; latency is per operation.
+I benchmarked it on my M2 Pro (clang, -O2, 200k operations per test):
 
-| Scenario | Before (deque + search) | Now (list + stored iterator) |
-|----------|-------------------------|------------------------------|
-| Cancel, 20,000 orders per level | 0.22 M ops/s, p50 3.5 µs | **3.8 M ops/s, p50 166 ns** |
-| Cancel, 200 orders per level | 2.8 M ops/s, p50 ~300 ns | **4.3 M ops/s, p50 167 ns** |
-| Market order sweeping 5 levels | 0.4 M ops/s, p50 1.7 µs | **1.2 M ops/s, p50 666 ns** |
-| Mixed: 60% limit, 30% cancel, 10% market | 5.4 M ops/s, p50 ~150 ns | **6.7 M ops/s, p50 125 ns** |
-| Market order filling 1 resting order | 12–15 M ops/s, p50 42 ns | 8.5 M ops/s, p50 83 ns |
+| Test | deque version | list version |
+|------|---------------|--------------|
+| cancel, 20k orders per level | 0.22M ops/s, 3.5 µs median | 3.8M ops/s, 166 ns median |
+| cancel, 200 orders per level | 2.8M ops/s, ~300 ns | 4.3M ops/s, 167 ns |
+| market order through 5 levels | 0.4M ops/s, 1.7 µs | 1.2M ops/s, 666 ns |
+| mixed limit/cancel/market | 5.4M ops/s, ~150 ns | 6.7M ops/s, 125 ns |
+| market order, single fill | 12-15M ops/s, 42 ns | 8.5M ops/s, 83 ns |
 
-Cancel on deep price levels is about **17× faster in throughput and 21× lower in median latency**, and its cost no longer depends on how many orders share a price.
+Cancel on a busy price level went from 3.5 µs to about 166 ns. Single fills got a bit slower though, because `std::list` allocates a node for every order.
 
-**Trade-off:** `std::list` allocates memory for every order and scatters nodes across memory, so a single fill got slower (42 → 83 ns). The next step, an intrusive list with orders in a pre-allocated pool, is meant to remove that cost.
-
-## Build and run
-
-Requires a C++17 compiler (the script uses `clang++`).
+## Running it
 
 ```bash
 ./run.sh
@@ -67,15 +44,7 @@ or
 clang++ -std=c++17 -O2 orderbook.cpp -o orderbook && ./orderbook
 ```
 
-To check for memory errors while developing:
-
-```bash
-clang++ -std=c++17 -g -fsanitize=address,undefined orderbook.cpp -o orderbook && ./orderbook
-```
-
-## Usage
-
-On start, the program fills the book with sample buy and sell orders, prints it, and then shows a menu:
+It starts with some sample orders in the book and then shows a menu:
 
 ```
 >1. Print Orderbook
@@ -85,17 +54,4 @@ On start, the program fills the book with sample buy and sell orders, prints it,
 >5. Print Trades
 ```
 
-When placing an order, enter the price, quantity, side (`1` = Buy, `2` = Sell) and order type (`1` = Limit, `2` = Market). The program prints the new order's id (ids start at 1), which you can use to cancel or modify the order.
-
-## Known limitations
-
-- Modifying an order's price gives it a new id, and the new id is not returned to the caller.
-- Modifying an order to quantity 0 does not cancel it.
-- Any quantity of a market order left over after the opposite side runs out is dropped without a report.
-
-## Roadmap
-
-- Randomized testing against a simple reference order book
-- Intrusive order list with a pre-allocated pool (no allocation while matching)
-- Array of price levels indexed by price instead of `std::map`
-- Replay of NASDAQ ITCH 5.0 market data
+To place an order you enter price, quantity, side (1 buy, 2 sell) and type (1 limit, 2 market). It prints the order id, which you use for cancel or modify.
