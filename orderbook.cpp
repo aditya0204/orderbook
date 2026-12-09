@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 const std::string Red = "\033[31m";
 const std::string Green = "\033[32m";
@@ -38,6 +39,20 @@ public:
   }
 };
 
+struct Trade{
+  int maker_id;
+  int taker_id;
+  int price;
+  int quantity;
+
+  Trade(int mid,int tid,int p,int qty):maker_id(mid),taker_id(tid),price(p),quantity(qty){
+    
+  }
+  ~Trade(){
+
+  }
+};
+
 class OrderBook {
 private:
   std::atomic_int id_counter;
@@ -46,6 +61,7 @@ public:
   std::map<int, std::deque<int>, std::greater<int>> bids;
   std::map<int, std::deque<int>, std::less<int>> asks;
   std::unordered_map<int, Order> resting_orders;
+  std::vector<Trade>trades;
 
   OrderBook() { id_counter = 0; }
 
@@ -74,6 +90,7 @@ public:
     }
   }
   template <typename Book> int match_order(Order &order, Book &opposite) {
+    order.id=++id_counter;
     while (order.quantity > 0 && !opposite.empty()) {
       auto it = opposite.begin();
       int best = it->first;
@@ -87,13 +104,14 @@ public:
         return -1;
       }
       if (!can_trade(order, *best_order)) {
-        std::cout << "cannot trade" << std::endl;
         break;
       }
 
       int fill = std::min(order.quantity, best_order->quantity);
       order.quantity -= fill;
       best_order->quantity -= fill;
+
+      trades.push_back(Trade(best_order_id,order.id,best_order->price,fill));
 
       if (best_order->quantity == 0) {
         resting_orders.erase(best_order_id);
@@ -103,16 +121,15 @@ public:
         }
       }
     }
-    int order_id = id_counter++;
+    
     if (order.quantity > 0 && order.order_type == OrderType::Limit) {
       if (order.side == OrderSide::Buy) {
-        bids[order.price].push_back(order_id);
+        bids[order.price].push_back(order.id);
       } else {
-        // std::cout<<"Sell order resting"<<std::endl;
-        asks[order.price].push_back(order_id);
+        asks[order.price].push_back(order.id);
       }
     }
-    return order_id;
+    return order.id;
   }
   int match(Order &order) {
     return order.side == OrderSide::Buy ? match_order(order, asks)
@@ -120,8 +137,8 @@ public:
   }
 
   int place_order(Order &order) {
-    order.id = match(order);
-    if ((order.id < 0)) {
+    int order_id = match(order);
+    if ((order_id < 0)) {
       return -1;
     }
     if (order.quantity > 0 && order.order_type == OrderType::Limit) {
@@ -184,16 +201,18 @@ public:
       return;
     }
 
-    order->quantity = quantity;
     if (order->price == price) { // price is same, then level will be same
         if(quantity>order->quantity){
             auto &level = order->side==OrderSide::Buy ? bids[price]:asks[price];
             delete_order_id(order_id, level);
             level.push_back(order_id);
         }
+      order->quantity = quantity;
       std::cout << "Order modified. " << std::endl;
       return;
     } else {
+      order->quantity = quantity;
+
       if (order->side == OrderSide::Buy) {
         auto &level = bids[order->price];
         for (auto it = level.begin(); it != level.end(); it++) {
@@ -293,11 +312,8 @@ int main() {
     std::cout << ">2. Place Order" << std::endl;
     std::cout << ">3. Cancel Order" << std::endl;
     std::cout << ">4. Modify Order" << std::endl;
+    std::cout << ">5. Print Trades" << std::endl;
     std::cin >> choice;
-    if (choice < 1 || choice > 4) {
-      std::cout << "> Invalid choice , choose between 1 and 3" << std::endl;
-      continue;
-    }
     switch (choice) {
     case 1:
       ob.print();
@@ -366,7 +382,22 @@ int main() {
       ob.modify_order(order_id, price, qty);
       break;
     }
+    case 5:{
+     std::cout<<Green+"===========Trades==========="+Reset<<std::endl;
+     for (auto trade: ob.trades){
+      std::cout<<"Trade: maker_id: "<<trade.maker_id<<"  taker_id: "<<trade.taker_id<<"  price: "
+      <<trade.price<<" quantity: "<<trade.quantity<<std::endl;
+     }
+     std::cout<<Green+"============================"+Reset<<std::endl;
+
+     break;
     }
+    default:{
+      std::cout<<"Invalid choice, choose between above choices\n";
+    }
+
+
+  }
   }
   return 0;
 }
