@@ -1,15 +1,14 @@
 
+#include <algorithm>
 #include <atomic>
-#include <chrono>
-#include <cstddef>
-#include <deque>
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <list>
 #include <map>
-#include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 const std::string Red = "\033[31m";
 const std::string Green = "\033[32m";
@@ -24,7 +23,7 @@ public:
   int id, price, quantity;
   OrderSide side;
   OrderType order_type;
-
+  std::list<int>::iterator pos;
   // default construct
   Order()
       : id(-1), price(0), quantity(0), side(OrderSide::Buy),
@@ -38,14 +37,26 @@ public:
   }
 };
 
+struct Trade {
+  int maker_id;
+  int taker_id;
+  int price;
+  int quantity;
+
+  Trade(int mid, int tid, int p, int qty)
+      : maker_id(mid), taker_id(tid), price(p), quantity(qty) {}
+  ~Trade() {}
+};
+
 class OrderBook {
 private:
   std::atomic_int id_counter;
 
 public:
-  std::map<int, std::deque<int>, std::greater<int>> bids;
-  std::map<int, std::deque<int>, std::less<int>> asks;
+  std::map<int, std::list<int>, std::greater<int>> bids;
+  std::map<int, std::list<int>, std::less<int>> asks;
   std::unordered_map<int, Order> resting_orders;
+  std::vector<Trade> trades;
 
   OrderBook() { id_counter = 0; }
 
@@ -66,14 +77,15 @@ public:
   }
 
   template <typename Level> void delete_order_id(int order_id, Level &level) {
-    for (auto it = level.begin(); it != level.end(); it++) {
-      if (*it == order_id) {
-        level.erase(it);
-        return;
-      }
+    Order *order = get_order(order_id);
+    if (order == nullptr) {
+      std::cerr << "Order not found" << std::endl;
+      return;
     }
+    level.erase(order->pos);
   }
   template <typename Book> int match_order(Order &order, Book &opposite) {
+    order.id = ++id_counter;
     while (order.quantity > 0 && !opposite.empty()) {
       auto it = opposite.begin();
       int best = it->first;
@@ -87,13 +99,14 @@ public:
         return -1;
       }
       if (!can_trade(order, *best_order)) {
-        std::cout << "cannot trade" << std::endl;
         break;
       }
 
       int fill = std::min(order.quantity, best_order->quantity);
       order.quantity -= fill;
       best_order->quantity -= fill;
+
+      trades.push_back(Trade(best_order_id, order.id, best_order->price, fill));
 
       if (best_order->quantity == 0) {
         resting_orders.erase(best_order_id);
@@ -103,16 +116,18 @@ public:
         }
       }
     }
-    int order_id = id_counter++;
+
     if (order.quantity > 0 && order.order_type == OrderType::Limit) {
+
       if (order.side == OrderSide::Buy) {
-        bids[order.price].push_back(order_id);
+        bids[order.price].push_back(order.id);
+        order.pos = std::prev(bids[order.price].end());
       } else {
-        // std::cout<<"Sell order resting"<<std::endl;
-        asks[order.price].push_back(order_id);
+        asks[order.price].push_back(order.id);
+        order.pos = std::prev(asks[order.price].end());
       }
     }
-    return order_id;
+    return order.id;
   }
   int match(Order &order) {
     return order.side == OrderSide::Buy ? match_order(order, asks)
@@ -120,8 +135,8 @@ public:
   }
 
   int place_order(Order &order) {
-    order.id = match(order);
-    if ((order.id < 0)) {
+    int order_id = match(order);
+    if ((order_id < 0)) {
       return -1;
     }
     if (order.quantity > 0 && order.order_type == OrderType::Limit) {
@@ -129,109 +144,83 @@ public:
     }
     return order.id;
   }
-  bool cancel_order(int order_id) {
+  enum class CancelResult { Ok, OrderNotFound, LevelMissing };
+
+  CancelResult cancel_order(int order_id) {
     Order *order = get_order(order_id);
     if (order == nullptr) {
-      std::cerr << "Order not found" << std::endl;
-      return false;
+      return CancelResult::OrderNotFound;
     }
     if (order->side == OrderSide::Buy) {
       auto level = bids.find(order->price);
       if (level == bids.end()) {
-        std::cout << "level does not exist" << std::endl;
-        return false;
+        return CancelResult::LevelMissing;
       }
       auto &orders = level->second;
-      for (auto id = orders.begin(); id != orders.end(); id++) {
-        if (*id == order_id) {
-          std::cout << " order found for cancellation" << std::endl;
-          orders.erase(id);
-          if (orders.empty()) {
-            bids.erase(level);
-          }
-          resting_orders.erase(order_id);
-          std::cout << Green + " order cancelled" + Reset << std::endl;
-          return true;
-        }
+      orders.erase(order->pos);
+      if (orders.empty()) {
+        bids.erase(level);
       }
+      resting_orders.erase(order_id);
+      return CancelResult::Ok;
+      ;
     } else {
       auto level = asks.find(order->price);
       if (level == asks.end()) {
-        std::cout << "level does not exist" << std::endl;
-        return false;
+        return CancelResult::LevelMissing;
       }
       auto &orders = level->second;
-      for (auto id = orders.begin(); id != orders.end(); id++) {
-        if (*id == order_id) {
-          std::cout << " order found for cancellation" << std::endl;
-          orders.erase(id);
-          if (orders.empty()) {
-            asks.erase(level);
-          }
-          resting_orders.erase(order_id);
-          std::cout << Green + " order cancelled" + Reset << std::endl;
-          return true;
-        }
+      orders.erase(order->pos);
+      if (orders.empty()) {
+        asks.erase(level);
       }
+      resting_orders.erase(order_id);
+      return CancelResult::Ok;
     }
-    return false;
   }
-
-  void modify_order(int order_id, int price, int quantity) {
+  enum class ModifyResult { Ok, OrderNotFound };
+  ModifyResult modify_order(int order_id, int price, int quantity) {
     Order *order = get_order(order_id);
     if (order == nullptr) {
-      std::cout << "order not found for modification" << std::endl;
-      return;
+      return ModifyResult::OrderNotFound;
     }
 
-    order->quantity = quantity;
     if (order->price == price) { // price is same, then level will be same
-        if(quantity>order->quantity){
-            auto &level = order->side==OrderSide::Buy ? bids[price]:asks[price];
-            delete_order_id(order_id, level);
-            level.push_back(order_id);
-        }
-      std::cout << "Order modified. " << std::endl;
-      return;
+      if (quantity > order->quantity) {
+        auto &level = order->side == OrderSide::Buy ? bids[price] : asks[price];
+        level.erase(order->pos);
+        level.push_back(order_id);
+        order->pos = std::prev(level.end());
+      }
+      order->quantity = quantity;
+      return ModifyResult::Ok;
     } else {
+      order->quantity = quantity;
+
       if (order->side == OrderSide::Buy) {
         auto &level = bids[order->price];
-        for (auto it = level.begin(); it != level.end(); it++) {
-          if (*it == order_id) {
-            level.erase(it);
-            std::cout << "order found and remove from level for modification"
-                      << std::endl;
-            if (level.empty()){
-                bids.erase(order->price);
-            }
-            break;
-          }
+        level.erase(order->pos);
+        if (level.empty()) {
+          bids.erase(order->price);
         }
-        
+
         order->price = price;
         Order replacement = *order;
         resting_orders.erase(order_id);
         place_order(replacement);
-        std::cout << "Order modified. " << std::endl;
-      }else  if (order->side == OrderSide::Sell) {
+      } else if (order->side == OrderSide::Sell) {
         auto &level = asks[order->price];
-        for (auto it = level.begin(); it != level.end(); it++) {
-          if (*it == order_id) {
-            level.erase(it);
-            std::cout << "order found and remove from level for modification"
-                      << std::endl;
-            if (level.empty()){
-                asks.erase(order->price);
-            }
-            break;
-          }
+        level.erase(order->pos);
+        if (level.empty()) {
+          asks.erase(order->price);
         }
+
         order->price = price;
         Order replacement = *order;
         resting_orders.erase(order_id);
         place_order(replacement);
-        std::cout << "Order modified. " << std::endl;
       }
+      return ModifyResult::Ok;
     }
   }
 
@@ -266,11 +255,11 @@ public:
   }
 };
 
-void print_error(std::string msg){
-     std::cerr << Red+msg+Reset << std::endl;
+void print_error(std::string msg) {
+  std::cerr << Red + msg + Reset << std::endl;
 }
-void print_success(std::string msg){
-     std::cerr << Green+msg+Reset << std::endl;
+void print_success(std::string msg) {
+  std::cerr << Green + msg + Reset << std::endl;
 }
 int main() {
 
@@ -293,11 +282,8 @@ int main() {
     std::cout << ">2. Place Order" << std::endl;
     std::cout << ">3. Cancel Order" << std::endl;
     std::cout << ">4. Modify Order" << std::endl;
+    std::cout << ">5. Print Trades" << std::endl;
     std::cin >> choice;
-    if (choice < 1 || choice > 4) {
-      std::cout << "> Invalid choice , choose between 1 and 3" << std::endl;
-      continue;
-    }
     switch (choice) {
     case 1:
       ob.print();
@@ -340,7 +326,17 @@ int main() {
       int order_id;
       std::cout << "Insert order id to cancel: " << std::endl;
       std::cin >> order_id;
-      ob.cancel_order(order_id);
+      switch (ob.cancel_order(order_id)) {
+      case OrderBook::CancelResult::Ok:
+        print_success("Order cancelled");
+        break;
+      case OrderBook::CancelResult::OrderNotFound:
+        print_error("Order not found");
+        break;
+      case OrderBook::CancelResult::LevelMissing:
+        print_error("Order's price level missing");
+        break;
+      }
       break;
     }
 
@@ -363,8 +359,30 @@ int main() {
         break;
       }
 
-      ob.modify_order(order_id, price, qty);
+      switch (ob.modify_order(order_id, price, qty)) {
+      case OrderBook::ModifyResult::Ok:
+        print_success("Order modified");
+        break;
+      case OrderBook::ModifyResult::OrderNotFound:
+        print_error("Order not found");
+        break;
+      }
       break;
+    }
+    case 5: {
+      std::cout << Green + "===========Trades===========" + Reset << std::endl;
+      for (auto trade : ob.trades) {
+        std::cout << "Trade: maker_id: " << trade.maker_id
+                  << "  taker_id: " << trade.taker_id
+                  << "  price: " << trade.price
+                  << " quantity: " << trade.quantity << std::endl;
+      }
+      std::cout << Green + "============================" + Reset << std::endl;
+
+      break;
+    }
+    default: {
+      std::cout << "Invalid choice, choose between above choices\n";
     }
     }
   }
