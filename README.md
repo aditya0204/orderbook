@@ -44,6 +44,7 @@ On start, the program fills the book with sample buy and sell orders, prints it,
 >2. Place Order
 >3. Cancel Order
 >4. Modify Order
+>5. Print Trades
 ```
 
 When placing an order, enter the price, quantity, side (`1` = Buy, `2` = Sell) and order type (`1` = Limit, `2` = Market). The program prints the new order's id, which you can use to cancel or modify the order.
